@@ -1,0 +1,23 @@
+# 原始数据：体积过大，按 README 说明从 Kaggle 下载
+data/raw/
+
+# Python 缓存
+__pycache__/
+*.pyc
+
+# Jupyter 检查点
+.ipynb_checkpoints/
+scripts/Untitled.ipynb
+
+# 学习过程文件，不属于项目产出
+scripts/练习一.py
+scripts/hello.py
+
+# 本地启动脚本
+Jupyter启动器.ps1
+停止Jupyter.ps1
+
+# 编辑器与系统文件
+.vscode/
+.DS_Store
+Thumbs.db
