@@ -21,7 +21,10 @@ print('已送达订单:', len(已送达))
 print('不同 customer_id:', 已送达['customer_id'].nunique())
 print('不同 customer_unique_id:', 已送达['customer_unique_id'].nunique())
 
-# 第 2 步：按人算买了几次
+# 统一口径：把下单时间归零到"天"，后续所有"买了几次"都按购买日算
+已送达['购买日期'] = 已送达['下单时间'].dt.normalize()
+
+# 第 2 步：按人算买了几次（订单口径，仅用于对照，为什么要修正见第 10、11 步）
 次数 = 已送达.groupby('customer_unique_id')['order_id'].nunique()
 
 print(次数.head(10))
@@ -38,7 +41,7 @@ print('买 2 次及以上:', (次数 >= 2).sum(), '占 %.2f%%' % ((次数 >= 2).
 已送达['单金额'] = 已送达['order_id'].map(单金额)
 
 客户 = 已送达.groupby('customer_unique_id').agg(
-    购买次数=('order_id', 'nunique'),
+    购买次数=('购买日期', 'nunique'),   # 购物日口径：同一天多单算 1 次
     总金额=('单金额', 'sum'),
 )
 
@@ -58,7 +61,7 @@ print('倍数 %.2f' % (复购['总金额'].mean()/一次['总金额'].mean()))
 
 客户 = 已送达.groupby('customer_unique_id').agg(
     最近购买=('下单时间', 'max'),
-    购买次数=('order_id', 'nunique'),
+    购买次数=('购买日期', 'nunique'),   # 购物日口径，与第 3 步一致
     总金额=('单金额', 'sum'),
 )
 客户['R天数'] = (快照日 - 客户['最近购买']).dt.days
@@ -143,7 +146,7 @@ ax.grid(axis='x', alpha=0.3)
 fig = ax.figure
 fig.text(0.02, 0.015,
          '注一：高价值两类（重要发展＋重要挽留）合计 39.8% 人数 → 76.1% GMV\n'
-         '注二：图中仅列示 4 类主体客户，F 高分三类合计 42 人（0.05%）因样本量过小未单独列示',
+         '注二：图中仅列示 4 类主体客户，F 高的两类合计 29 人（0.03%）样本过小，未单独列示',
          fontsize=8.5, color='#5A6675', ha='left', va='bottom', linespacing=1.7)
 
 fig.subplots_adjust(bottom=0.20)
@@ -227,3 +230,82 @@ for c in 品类金额.head(5).index:
                     客户累计.iloc[int(len(客户金额) * 0.2) - 1]],
 })
 print(对照表.round(2).to_string(index=False))
+
+
+#复购间隔
+# 第 10 步：复购间隔 —— 回头客隔多久回来
+
+复购人 = 次数[次数 >= 2].index
+复购单 = 已送达[已送达['customer_unique_id'].isin(复购人)][
+    ['customer_unique_id', 'order_id', '下单时间']].copy()
+复购单 = 复购单.sort_values(['customer_unique_id', '下单时间'])
+
+复购单['上次下单'] = 复购单.groupby('customer_unique_id')['下单时间'].shift(1)
+复购单['间隔天数'] = (复购单['下单时间'] - 复购单['上次下单']).dt.days
+
+间隔 = 复购单['间隔天数'].dropna()
+
+print('复购客户 %d 人，订单 %d 笔，算出间隔 %d 个' % (
+    len(复购人), len(复购单), len(间隔)))
+print()
+print('间隔天数  最小 %.0f  25%% %.0f  中位 %.0f  75%% %.0f  最大 %.0f' % (
+    间隔.min(), 间隔.quantile(0.25), 间隔.median(),
+    间隔.quantile(0.75), 间隔.max()))
+print()
+print('间隔 0 天（同一天下两单）:', (间隔 == 0).sum())
+print()
+print('按区间分布:')
+print(pd.cut(间隔, bins=[-1, 0, 7, 30, 60, 90, 180, 365, 10000],
+             labels=['当天', '1-7天', '8-30天', '31-60天', '61-90天',
+                     '91-180天', '181-365天', '1年以上']).value_counts().sort_index())
+
+# 第 11 步：口径修正 —— 同一天多单算一次购买
+
+购买日 = 已送达[['customer_unique_id', '下单时间']].copy()
+购买日['购买日期'] = 购买日['下单时间'].dt.normalize()
+
+购买日 = 购买日.drop_duplicates(subset=['customer_unique_id', '购买日期'])
+
+次数2 = 购买日.groupby('customer_unique_id')['购买日期'].nunique()
+
+print('修正后客户数:', len(次数2))
+print('买 1 次:', (次数2 == 1).sum(),
+      '占 %.2f%%' % ((次数2 == 1).sum() / len(次数2) * 100))
+print('买 2 次及以上:', (次数2 >= 2).sum(),
+      '占 %.2f%%' % ((次数2 >= 2).sum() / len(次数2) * 100))
+print()
+print('购买次数分布（修正后）:')
+print(次数2.value_counts().sort_index())
+
+# 第 12 步：购物日口径重算复购贡献与间隔
+# （购买日期 已在第 1 步统一生成）
+
+天 = 已送达.groupby(['customer_unique_id', '购买日期'],
+                  as_index=False)['单金额'].sum()
+
+客户2 = 天.groupby('customer_unique_id').agg(
+    购买天数=('购买日期', 'nunique'),
+    总金额=('单金额', 'sum'),
+)
+
+复购2 = 客户2[客户2['购买天数'] >= 2]
+一次2 = 客户2[客户2['购买天数'] == 1]
+总2 = 客户2['总金额'].sum()
+
+print('总 GMV %.2f（应等于 12342450.49）' % 总2)
+print()
+print('复购客户 %d 人 (%.2f%%)，GMV %.2f (%.2f%%)' % (
+    len(复购2), len(复购2) / len(客户2) * 100,
+    复购2['总金额'].sum(), 复购2['总金额'].sum() / 总2 * 100))
+print('一次客户 人均 %.2f' % 一次2['总金额'].mean())
+print('复购客户 人均 %.2f' % 复购2['总金额'].mean())
+print('倍数 %.2f' % (复购2['总金额'].mean() / 一次2['总金额'].mean()))
+print()
+天2 = 天.sort_values(['customer_unique_id', '购买日期'])
+天2['上次购买'] = 天2.groupby('customer_unique_id')['购买日期'].shift(1)
+天2['间隔天数'] = (天2['购买日期'] - 天2['上次购买']).dt.days
+间隔2 = 天2['间隔天数'].dropna()
+print('有效间隔 %d 个' % len(间隔2))
+print('间隔  最小 %.0f  25%% %.0f  中位 %.0f  75%% %.0f  最大 %.0f' % (
+    间隔2.min(), 间隔2.quantile(0.25), 间隔2.median(),
+    间隔2.quantile(0.75), 间隔2.max()))
